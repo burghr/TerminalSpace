@@ -337,8 +337,32 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable, LocalProc
                      customName: customName, directory: currentDirectory, toolSessionID: toolSessionID)
     }
 
+    /// Stops the shell of a closed tab and the jobs of the shell.
+    /// SwiftTerm sends SIGTERM, but an interactive zsh ignores SIGTERM. SwiftTerm also stops the reap of the shell.
+    /// Thus this function sends SIGHUP, as a terminal does when it closes, and reaps the shell itself.
     func terminate() {
-        if !exited { view.terminate() }
+        guard !exited else { return }
+        let pid = view.process.shellPid
+        if pid > 0 { kill(pid, SIGHUP) }
+        view.terminate()
+        if pid > 0 { Self.reap(pid) }
+    }
+
+    /// Calls waitpid for the shell on a background queue. If the shell still runs after about 3 seconds, sends SIGKILL.
+    private static func reap(_ pid: pid_t, attempt: Int = 0) {
+        let queue = DispatchQueue.global(qos: .utility)
+        queue.asyncAfter(deadline: .now() + .milliseconds(100)) {
+            var status: Int32 = 0
+            let result = waitpid(pid, &status, WNOHANG)
+            // The result is the pid when the shell exited, or -1 when the shell is not a child (ECHILD).
+            guard result == 0 else { return }
+            if attempt < 30 {
+                reap(pid, attempt: attempt + 1)
+            } else {
+                kill(pid, SIGKILL)
+                waitpid(pid, &status, 0)
+            }
+        }
     }
 
     /// Types text into the terminal, as if you typed it. It does not add a Return.
